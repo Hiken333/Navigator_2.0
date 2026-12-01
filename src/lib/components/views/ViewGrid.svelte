@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { Button } from "$lib/components/ui/button";
 	import * as Empty from "$lib/components/ui/empty";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import * as Table from "$lib/components/ui/table";
 	import { cn } from "$lib/utils";
+	import type { FilterScope } from "./viewFilter";
 	import {
 		cellAlignClass,
 		clampColumnWidth,
@@ -17,10 +19,22 @@
 		columns,
 		rows,
 		loading = false,
+		filtered = false,
+		filterScope = "server",
+		baseRowCount = 0,
+		onOpenFilter,
+		onResetFilter,
+		onSwitchToLocalFilter,
 	}: {
 		columns: GridColumn[];
 		rows: GridRow[];
 		loading?: boolean;
+		filtered?: boolean;
+		filterScope?: FilterScope;
+		baseRowCount?: number;
+		onOpenFilter?: () => void;
+		onResetFilter?: () => void;
+		onSwitchToLocalFilter?: () => void;
 	} = $props();
 
 	let grid: HTMLTableElement | null = null;
@@ -176,13 +190,13 @@
 					</Table.Row>
 				</Table.Header>
 				<Table.Body>
-					{#if rows.length === 0}
+					{#if rows.length === 0 && !filtered}
 						<Table.Row class="hover:bg-transparent">
 							<Table.Cell class="text-muted-foreground" colspan={columns.length}>
 								Строк нет
 							</Table.Cell>
 						</Table.Row>
-					{:else}
+					{:else if rows.length > 0}
 						{#each rows as row (row.key)}
 							<Table.Row>
 								{#each columns as column (column.id)}
@@ -203,6 +217,44 @@
 					{/if}
 				</Table.Body>
 			</table>
+			{#if rows.length === 0 && filtered}
+				<div class="sticky left-0 flex w-full justify-center px-4 py-10">
+					<Empty.Root class="max-w-md border-0 p-0">
+						<Empty.Header>
+							<Empty.Title class="text-sm">Записей не найдено</Empty.Title>
+							<Empty.Description class="text-xs">
+								{#if filterScope === "server" && baseRowCount > 0}
+									Сервер не вернул строк по заданным условиям. Измените фильтр или отберите среди уже загруженных записей.
+								{:else}
+									По заданным условиям отбора подходящих строк нет.
+								{/if}
+							</Empty.Description>
+						</Empty.Header>
+						<Empty.Content class="flex-row flex-wrap justify-center gap-2">
+							{#if onOpenFilter}
+								<Button type="button" variant="outline" size="xs" onclick={onOpenFilter}>
+									Изменить фильтр (Alt+3)
+								</Button>
+							{/if}
+							{#if filterScope === "server" && baseRowCount > 0 && onSwitchToLocalFilter}
+								<Button
+									type="button"
+									variant="secondary"
+									size="xs"
+									onclick={onSwitchToLocalFilter}
+								>
+									Искать в загруженных ({baseRowCount.toLocaleString("ru-RU")})
+								</Button>
+							{/if}
+							{#if onResetFilter}
+								<Button type="button" variant="ghost" size="xs" onclick={onResetFilter}>
+									Сбросить
+								</Button>
+							{/if}
+						</Empty.Content>
+					</Empty.Root>
+				</div>
+			{/if}
 		</div>
 	{/if}
 </div>

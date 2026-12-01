@@ -13,7 +13,10 @@ export type GridAlign = "left" | "center" | "right";
 export type GridColumn = {
   id: string;
   name: string;
+  filterName: string;
   title: string;
+  alias?: string;
+  base?: models.ColumnBase;
   align: GridAlign;
   minWidth: number;
   isId: boolean;
@@ -119,7 +122,9 @@ function pickColumnName(column: Column, rowNames: Set<string>) {
   const keys = columnKeys(column);
   const positional = positionalCode(column);
   const candidates = positional ? [...keys, positional] : keys;
-  return candidates.find((key) => rowNames.has(key)) ?? keys[0] ?? column.name;
+  const matched = candidates.find((key) => rowNames.has(key));
+  if (matched) return matched;
+  return positional ?? keys[0] ?? column.name;
 }
 
 function columnTitle(column: Column, code: string) {
@@ -136,11 +141,15 @@ function defaultColumnWidth(title: string, apiWidth: string) {
 
 function toGridColumn(column: Column, rowNames: Set<string>): GridColumn {
   const name = pickColumnName(column, rowNames);
+  const filterName = positionalCode(column) ?? name;
   const title = columnTitle(column, name);
   return {
     id: `${column.position}:${name}:${column.alias ?? ""}`,
     name,
+    filterName,
     title,
+    alias: column.alias?.trim() || undefined,
+    base: column.base,
     align: ALIGN[column.align] ?? "left",
     minWidth: defaultColumnWidth(title, column.width),
     isId: name === "ID",
@@ -174,6 +183,7 @@ export function gridColumnsFromRows(rows: RowItem[][]): GridColumn[] {
   return names.map((name) => ({
     id: name,
     name,
+    filterName: name,
     title: name,
     align: name === "ID" ? "right" : "left",
     minWidth: name === "ID" ? 96 : 120,
