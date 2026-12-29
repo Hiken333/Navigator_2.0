@@ -21,6 +21,7 @@
 		selectedId,
 		loading = false,
 		onSelect,
+		onOpenInNewTab,
 	}: {
 		types: ClassType[];
 		guides: ClassType[];
@@ -29,6 +30,7 @@
 		selectedId: string | null;
 		loading?: boolean;
 		onSelect: (id: string) => void;
+		onOpenInNewTab?: (id: string) => void;
 	} = $props();
 
 	let catalogOpen = $state(true);
@@ -62,6 +64,12 @@
 	function selectClass(id: string) {
 		recentClassIds.remember(id);
 		onSelect(id);
+	}
+
+	function openInNewTab(id: string) {
+		if (!onOpenInNewTab) return;
+		recentClassIds.remember(id);
+		onOpenInNewTab(id);
 	}
 
 	function clampWidth(next: number) {
@@ -141,6 +149,7 @@
 									{favoriteIds}
 									forceOpen={searching}
 									onSelect={selectClass}
+									onOpenInNewTab={onOpenInNewTab ? openInNewTab : undefined}
 									onToggleFavorite={favoriteClasses.toggle}
 								/>
 							{/each}
@@ -169,6 +178,7 @@
 									{favoriteIds}
 									forceOpen={searching}
 									onSelect={selectClass}
+									onOpenInNewTab={onOpenInNewTab ? openInNewTab : undefined}
 									onToggleFavorite={favoriteClasses.toggle}
 								/>
 							{/each}
@@ -195,6 +205,7 @@
 									{favoriteIds}
 									forceOpen={searching}
 									onSelect={selectClass}
+									onOpenInNewTab={onOpenInNewTab ? openInNewTab : undefined}
 									onToggleFavorite={favoriteClasses.toggle}
 								/>
 							{/each}

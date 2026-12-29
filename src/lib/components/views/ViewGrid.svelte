@@ -22,6 +22,12 @@
 		filtered = false,
 		filterScope = "server",
 		baseRowCount = 0,
+		selectedObjectId = null,
+		initialWidths,
+		initialScroll,
+		onSelectRow,
+		onWidthsChange,
+		onScrollChange,
 		onOpenFilter,
 		onResetFilter,
 		onSwitchToLocalFilter,
@@ -32,18 +38,66 @@
 		filtered?: boolean;
 		filterScope?: FilterScope;
 		baseRowCount?: number;
+		selectedObjectId?: string | null;
+		initialWidths?: Record<string, number>;
+		initialScroll?: { left: number; top: number };
+		onSelectRow?: (objectId: string | null) => void;
+		onWidthsChange?: (widths: Record<string, number>) => void;
+		onScrollChange?: (scroll: { left: number; top: number }) => void;
 		onOpenFilter?: () => void;
 		onResetFilter?: () => void;
 		onSwitchToLocalFilter?: () => void;
 	} = $props();
 
+	const ROW_HEIGHT = 32;
+	const OVERSCAN = 12;
+	const DEFAULT_VIEWPORT_HEIGHT = 600;
+
 	let grid: HTMLTableElement | null = null;
+	let scrollRestored = false;
+	let viewportHeight = $state(DEFAULT_VIEWPORT_HEIGHT);
+	let liveScrollTop = $state<number | null>(null);
 	let widths = $state<Record<string, number>>({});
 	let resizing = $state(false);
-	let drag: { id: string; index: number; originX: number; originWidth: number } | null = null;
+	let drag: {
+		id: string;
+		index: number;
+		originX: number;
+		originWidth: number;
+	} | null = null;
+
+	let totalRows = $derived(rows.length);
+	let maxScrollTop = $derived(
+		Math.max(0, totalRows * ROW_HEIGHT - viewportHeight),
+	);
+	let effectiveScrollTop = $derived(
+		Math.min(liveScrollTop ?? initialScroll?.top ?? 0, maxScrollTop),
+	);
+	let startIndex = $derived(
+		Math.max(0, Math.floor(effectiveScrollTop / ROW_HEIGHT) - OVERSCAN),
+	);
+	let endIndex = $derived(
+		Math.min(
+			totalRows,
+			Math.ceil((effectiveScrollTop + viewportHeight) / ROW_HEIGHT) +
+				OVERSCAN,
+		),
+	);
+	let visibleRows = $derived(rows.slice(startIndex, endIndex));
+	let topSpacerHeight = $derived(startIndex * ROW_HEIGHT);
+	let bottomSpacerHeight = $derived((totalRows - endIndex) * ROW_HEIGHT);
+	let alignClasses = $derived(
+		columns.map((column) => cellAlignClass(column.align)),
+	);
+
+	function notifyWidths() {
+		onWidthsChange?.({ ...initialWidths, ...widths });
+	}
 
 	function columnWidth(column: GridColumn) {
-		return widths[column.id] ?? column.minWidth;
+		return (
+			widths[column.id] ?? initialWidths?.[column.id] ?? column.minWidth
+		);
 	}
 
 	function paintColumn(index: number, px: number) {
@@ -52,7 +106,10 @@
 		node.style.setProperty(`--c${index}`, `${px}px`);
 		let sum = 0;
 		for (let cursor = 0; cursor < columns.length; cursor += 1) {
-			sum += Number.parseFloat(node.style.getPropertyValue(`--c${cursor}`)) || 0;
+			sum +=
+				Number.parseFloat(
+					node.style.getPropertyValue(`--c${cursor}`),
+				) || 0;
 		}
 		node.style.setProperty("--grid-width", `${sum}px`);
 	}
@@ -60,7 +117,7 @@
 	function applyColumnVars(node: HTMLTableElement) {
 		let sum = 0;
 		for (const [index, column] of columns.entries()) {
-			const px = widths[column.id] ?? column.minWidth;
+			const px = columnWidth(column);
 			sum += px;
 			node.style.setProperty(`--c${index}`, `${px}px`);
 		}
@@ -69,6 +126,7 @@
 
 	function setColumnWidth(id: string, width: number) {
 		widths[id] = clampColumnWidth(width);
+		notifyWidths();
 	}
 
 	function onResizePointerDown(
@@ -79,22 +137,40 @@
 		event.preventDefault();
 		event.stopPropagation();
 		resizing = true;
-		drag = { id: column.id, index, originX: event.clientX, originWidth: columnWidth(column) };
+		drag = {
+			id: column.id,
+			index,
+			originX: event.clientX,
+			originWidth: columnWidth(column),
+		};
 		event.currentTarget.setPointerCapture(event.pointerId);
 	}
 
-	function onResizePointerMove(event: PointerEvent & { currentTarget: HTMLButtonElement }) {
-		if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-		paintColumn(drag.index, clampColumnWidth(drag.originWidth + event.clientX - drag.originX));
+	function onResizePointerMove(
+		event: PointerEvent & { currentTarget: HTMLButtonElement },
+	) {
+		if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId))
+			return;
+		paintColumn(
+			drag.index,
+			clampColumnWidth(drag.originWidth + event.clientX - drag.originX),
+		);
 	}
 
-	function onResizePointerUp(event: PointerEvent & { currentTarget: HTMLButtonElement }) {
+	function onResizePointerUp(
+		event: PointerEvent & { currentTarget: HTMLButtonElement },
+	) {
 		if (event.currentTarget.hasPointerCapture(event.pointerId)) {
 			event.currentTarget.releasePointerCapture(event.pointerId);
 		}
 		if (drag && grid) {
-			const painted = Number.parseFloat(grid.style.getPropertyValue(`--c${drag.index}`));
-			if (Number.isFinite(painted)) widths[drag.id] = painted;
+			const painted = Number.parseFloat(
+				grid.style.getPropertyValue(`--c${drag.index}`),
+			);
+			if (Number.isFinite(painted)) {
+				widths[drag.id] = painted;
+				notifyWidths();
+			}
 		}
 		resizing = false;
 		drag = null;
@@ -126,6 +202,15 @@
 			widest = Math.max(widest, context.measureText(value).width);
 		}
 		widths[column.id] = clampFitColumnWidth(widest + GRID_COLUMN_CHROME);
+		notifyWidths();
+	}
+
+	function onRowKeydown(event: KeyboardEvent, row: GridRow) {
+		if (!onSelectRow || !row.objectId) return;
+		if (event.key === "Enter" || event.key === " ") {
+			event.preventDefault();
+			onSelectRow(row.objectId);
+		}
 	}
 </script>
 
@@ -140,17 +225,54 @@
 		<Empty.Root class="flex-1">
 			<Empty.Header>
 				<Empty.Title>Нет данных</Empty.Title>
-				<Empty.Description>Представление не вернуло колонки и строки.</Empty.Description>
+				<Empty.Description>
+					Представление не вернуло колонки и строки.
+				</Empty.Description>
 			</Empty.Header>
 		</Empty.Root>
 	{:else}
 		<div
-			class={cn("grid-scroll h-full min-h-0 min-w-0 overflow-auto", resizing && "select-none")}
+			{@attach (node) => {
+				const updateHeight = () => {
+					if (node.clientHeight > 0)
+						viewportHeight = node.clientHeight;
+				};
+				updateHeight();
+				if (typeof ResizeObserver === "undefined") return;
+				const observer = new ResizeObserver(updateHeight);
+				observer.observe(node);
+				return () => observer.disconnect();
+			}}
+			onscroll={(event) => {
+				const left = event.currentTarget.scrollLeft;
+				const top = event.currentTarget.scrollTop;
+				onScrollChange?.({ left, top });
+				// Only trigger reactive window updates when crossing a row boundary.
+				const prevTop = liveScrollTop ?? initialScroll?.top ?? 0;
+				if (
+					Math.floor(top / ROW_HEIGHT) !==
+					Math.floor(prevTop / ROW_HEIGHT)
+				) {
+					liveScrollTop = top;
+				}
+			}}
+			class={cn(
+				"grid-scroll h-full min-h-0 min-w-0 overflow-auto",
+				resizing && "select-none",
+			)}
 		>
 			<table
 				{@attach (node) => {
 					grid = node;
 					applyColumnVars(node);
+					if (!scrollRestored && initialScroll) {
+						scrollRestored = true;
+						const scroller = node.parentElement;
+						if (scroller) {
+							scroller.scrollLeft = initialScroll.left;
+							scroller.scrollTop = initialScroll.top;
+						}
+					}
 					return () => {
 						grid = null;
 					};
@@ -172,18 +294,27 @@
 									cellAlignClass(column.align),
 								)}
 								title={column.title}
-								ondblclick={(event) => onHeaderDoubleClick(event, column)}
+								ondblclick={(event) =>
+									onHeaderDoubleClick(event, column)}
 							>
-								<span class="block truncate">{column.title}</span>
+								<span class="block truncate">
+									{column.title}
+								</span>
 								<button
 									type="button"
 									aria-label="Ширина колонки {column.title}"
 									class="absolute inset-y-0 right-0 z-10 w-2 cursor-col-resize touch-none border-0 bg-transparent p-0 hover:bg-foreground/20"
-									onpointerdown={(event) => onResizePointerDown(event, column, index)}
+									onpointerdown={(event) =>
+										onResizePointerDown(
+											event,
+											column,
+											index,
+										)}
 									onpointermove={onResizePointerMove}
 									onpointerup={onResizePointerUp}
 									onpointercancel={onResizePointerUp}
-									onkeydown={(event) => onResizeKeydown(event, column)}
+									onkeydown={(event) =>
+										onResizeKeydown(event, column)}
 								></button>
 							</Table.Head>
 						{/each}
@@ -191,48 +322,108 @@
 				</Table.Header>
 				<Table.Body>
 					{#if rows.length === 0 && !filtered}
-						<Table.Row class="hover:bg-transparent">
-							<Table.Cell class="text-muted-foreground" colspan={columns.length}>
+						<tr data-slot="table-row" class="border-b">
+							<td
+								data-slot="table-cell"
+								class="p-2 align-middle whitespace-nowrap text-muted-foreground"
+								colspan={columns.length}
+							>
 								Строк нет
-							</Table.Cell>
-						</Table.Row>
+							</td>
+						</tr>
 					{:else if rows.length > 0}
-						{#each rows as row (row.key)}
-							<Table.Row>
-								{#each columns as column (column.id)}
-									{@const value = row.cells[column.name] ?? ""}
-									<Table.Cell
+						{#if topSpacerHeight > 0}
+							<tr aria-hidden="true">
+								<td
+									colspan={columns.length}
+									class="border-0 p-0"
+									style:height="{topSpacerHeight}px"
+								></td>
+							</tr>
+						{/if}
+						{#each visibleRows as row (row.key)}
+							{@const selectable = Boolean(
+								onSelectRow && row.objectId,
+							)}
+							{@const isSelected = Boolean(
+								row.objectId &&
+									row.objectId === selectedObjectId,
+							)}
+							<tr
+								data-slot="table-row"
+								data-state={isSelected ? "selected" : undefined}
+								aria-selected={selectable
+									? isSelected
+									: undefined}
+								tabindex={selectable ? 0 : undefined}
+								class={selectable
+									? "h-8 cursor-pointer border-b hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring data-[state=selected]:bg-muted"
+									: "h-8 border-b hover:bg-muted/50 data-[state=selected]:bg-muted"}
+								onclick={() => {
+									if (selectable && row.objectId)
+										onSelectRow?.(row.objectId);
+								}}
+								onkeydown={(event) => onRowKeydown(event, row)}
+							>
+								{#each columns as column, colIndex (column.id)}
+									{@const value =
+										row.cells[column.name] ?? ""}
+									<td
+										data-slot="table-cell"
 										title={value}
-										class={cn(
-											"max-w-none overflow-hidden truncate tabular-nums",
-											cellAlignClass(column.align),
-											column.isId && "text-muted-foreground",
-										)}
+										class="h-8 max-w-none overflow-hidden truncate px-2 py-0 align-middle whitespace-nowrap tabular-nums {alignClasses[
+											colIndex
+										]}{column.isId
+											? ' text-muted-foreground'
+											: ''}"
 									>
 										{value}
-									</Table.Cell>
+									</td>
 								{/each}
-							</Table.Row>
+							</tr>
 						{/each}
+						{#if bottomSpacerHeight > 0}
+							<tr aria-hidden="true">
+								<td
+									colspan={columns.length}
+									class="border-0 p-0"
+									style:height="{bottomSpacerHeight}px"
+								></td>
+							</tr>
+						{/if}
 					{/if}
 				</Table.Body>
 			</table>
 			{#if rows.length === 0 && filtered}
-				<div class="sticky left-0 flex w-full justify-center px-4 py-10">
+				<div
+					class="sticky left-0 flex w-full justify-center px-4 py-10"
+				>
 					<Empty.Root class="max-w-md border-0 p-0">
 						<Empty.Header>
-							<Empty.Title class="text-sm">Записей не найдено</Empty.Title>
+							<Empty.Title class="text-sm">
+								Записей не найдено
+							</Empty.Title>
 							<Empty.Description class="text-xs">
 								{#if filterScope === "server" && baseRowCount > 0}
-									Сервер не вернул строк по заданным условиям. Измените фильтр или отберите среди уже загруженных записей.
+									Сервер не вернул строк по заданным условиям.
+									Измените фильтр или отберите среди уже
+									загруженных записей.
 								{:else}
-									По заданным условиям отбора подходящих строк нет.
+									По заданным условиям отбора подходящих строк
+									нет.
 								{/if}
 							</Empty.Description>
 						</Empty.Header>
-						<Empty.Content class="flex-row flex-wrap justify-center gap-2">
+						<Empty.Content
+							class="flex-row flex-wrap justify-center gap-2"
+						>
 							{#if onOpenFilter}
-								<Button type="button" variant="outline" size="xs" onclick={onOpenFilter}>
+								<Button
+									type="button"
+									variant="outline"
+									size="xs"
+									onclick={onOpenFilter}
+								>
 									Изменить фильтр (Alt+3)
 								</Button>
 							{/if}
@@ -243,11 +434,18 @@
 									size="xs"
 									onclick={onSwitchToLocalFilter}
 								>
-									Искать в загруженных ({baseRowCount.toLocaleString("ru-RU")})
+									Искать в загруженных ({baseRowCount.toLocaleString(
+										"ru-RU",
+									)})
 								</Button>
 							{/if}
 							{#if onResetFilter}
-								<Button type="button" variant="ghost" size="xs" onclick={onResetFilter}>
+								<Button
+									type="button"
+									variant="ghost"
+									size="xs"
+									onclick={onResetFilter}
+								>
 									Сбросить
 								</Button>
 							{/if}

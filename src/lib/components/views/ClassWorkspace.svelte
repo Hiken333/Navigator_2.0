@@ -1,5 +1,6 @@
 <script lang="ts">
 	import FunnelIcon from "@lucide/svelte/icons/funnel";
+	import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
 	import XIcon from "@lucide/svelte/icons/x";
 	import { VIEW_ROWS_LIMIT } from "$lib/api/views";
 	import * as Alert from "$lib/components/ui/alert";
@@ -9,14 +10,16 @@
 	import { Kbd } from "$lib/components/ui/kbd";
 	import { Skeleton } from "$lib/components/ui/skeleton";
 	import {
-		applyViewFilter,
-		classViews,
-		clearClassViews,
-		openClassViews,
-		resetViewFilter,
-		selectClassView,
-	} from "$lib/stores/classViews";
-	import { session } from "$lib/stores/session";
+		applyTabFilter,
+		cancelTabGridRequest,
+		getTabViewLayout,
+		refreshTabView,
+		resetTabFilter,
+		saveTabViewLayout,
+		selectTabRow,
+		selectTabView,
+		type WorkspaceTabState,
+	} from "$lib/stores/workspaceTabs";
 	import ViewFilterDialog from "./ViewFilterDialog.svelte";
 	import ViewGrid from "./ViewGrid.svelte";
 	import ViewSwitcher from "./ViewSwitcher.svelte";
@@ -24,101 +27,82 @@
 		activeConditions,
 		activeFilterCount,
 		cloneViewFilter,
-		filterGridRowsLocally,
 		hasActiveFilter,
 		removeFilterChip,
 		summarizeViewFilter,
 		type FilterChip,
 		type ViewFilterSpec,
 	} from "./viewFilter";
-	import { gridRows, resolveGridColumns, viewLabel } from "./views";
+	import { viewLabel } from "./views";
 
 	let {
-		classId,
-		title,
+		tab,
 	}: {
-		classId: string;
-		title: string;
+		tab: WorkspaceTabState;
 	} = $props();
 
 	let filterOpen = $state(false);
 
 	let selectedView = $derived(
-		$classViews.views.find((view) => view.id === $classViews.selectedViewId) ?? null,
+		tab.views.find((view) => view.id === tab.selectedViewId) ?? null,
 	);
-	let schemaRows = $derived(
-		$classViews.rows.length > 0 ? $classViews.rows : $classViews.baseRows,
+	let filterActive = $derived(hasActiveFilter(tab.filter));
+	let filterCount = $derived(activeFilterCount(tab.filter));
+	let filterChips = $derived(summarizeViewFilter(tab.filter, tab.columns));
+	let multiCondition = $derived(activeConditions(tab.filter).length > 1);
+	let canFilter = $derived(
+		Boolean(selectedView) && !tab.viewsLoading && tab.columns.length > 0,
 	);
-	let columns = $derived(resolveGridColumns($classViews.columns, schemaRows));
-	let loadedRows = $derived(gridRows(columns, $classViews.rows));
-	let filterActive = $derived(hasActiveFilter($classViews.filter));
-	let filterCount = $derived(activeFilterCount($classViews.filter));
-	let filterChips = $derived(summarizeViewFilter($classViews.filter, columns));
-	let multiCondition = $derived(activeConditions($classViews.filter).length > 1);
-	let canFilter = $derived(Boolean(selectedView) && !$classViews.viewsLoading && columns.length > 0);
-	let rows = $derived(
-		filterActive && $classViews.filter.scope === "local"
-			? filterGridRowsLocally(loadedRows, columns, $classViews.filter)
-			: loadedRows,
+	let savedLayout = $derived(
+		getTabViewLayout(tab.id, selectedView?.id ?? null),
 	);
 	let rowCountLabel = $derived.by(() => {
-		const shown = rows.length.toLocaleString("ru-RU");
-		if (filterActive && $classViews.filter.scope === "local") {
-			return `${shown} из ${loadedRows.length.toLocaleString("ru-RU")} строк (локальный фильтр)`;
+		const shown = tab.rows.length.toLocaleString("ru-RU");
+		if (filterActive && tab.filter.scope === "local") {
+			return `${shown} из ${tab.baseRowCount.toLocaleString("ru-RU")} строк (локальный фильтр)`;
 		}
 		if (filterActive) {
 			return `${shown} строк (фильтр на сервере)`;
 		}
-		if (rows.length >= VIEW_ROWS_LIMIT) {
+		if (tab.rows.length >= VIEW_ROWS_LIMIT) {
 			return `${shown} строк (лимит ${VIEW_ROWS_LIMIT.toLocaleString("ru-RU")})`;
 		}
 		return `${shown} строк`;
 	});
-
-	$effect(() => {
-		const current = $session;
-		const id = classId;
-		filterOpen = false;
-		if (!current) return;
-		void openClassViews(current.sessionId, id);
-		return () => {
-			clearClassViews();
-		};
+	let threadLabel = $derived.by(() => {
+		if (tab.lastDurationMs === null) return `Поток #${tab.threadId}`;
+		const suffix = tab.lastUsedCache ? ", кеш потока" : "";
+		return `Поток #${tab.threadId} (${tab.lastDurationMs} мс${suffix})`;
 	});
 
 	function onSelectView(viewId: string) {
-		const current = $session;
-		if (!current) return;
 		filterOpen = false;
-		void selectClassView(current.sessionId, viewId);
+		void selectTabView(tab.id, viewId);
 	}
 
 	async function onApplyFilter(nextFilter: ViewFilterSpec) {
-		const current = $session;
-		if (!current) return;
-		await applyViewFilter(current.sessionId, nextFilter);
+		await applyTabFilter(tab.id, nextFilter);
 	}
 
 	async function onResetFilter() {
-		const current = $session;
-		if (!current) return;
-		await resetViewFilter(current.sessionId);
+		await resetTabFilter(tab.id);
 	}
 
 	function onRemoveChip(chip: FilterChip) {
-		const next = removeFilterChip($classViews.filter, chip);
+		const next = removeFilterChip(tab.filter, chip);
 		void onApplyFilter(next);
 	}
 
 	function onSwitchToLocalFilter() {
-		const next = cloneViewFilter($classViews.filter);
+		const next = cloneViewFilter(tab.filter);
 		next.scope = "local";
 		next.extraFilter = "";
 		void onApplyFilter(next);
 	}
 
 	function onWindowKeydown(event: KeyboardEvent) {
-		if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+			return;
 		if (event.code !== "Digit3" && event.key !== "3") return;
 		if (!canFilter) return;
 		event.preventDefault();
@@ -130,69 +114,124 @@
 
 <section class="flex min-h-0 min-w-0 flex-1 flex-col">
 	<header class="flex min-w-0 flex-col gap-3 border-b px-4 py-3">
-		<div class="flex min-w-0 items-center justify-between gap-3">
+		<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
 			<div class="flex min-w-0 items-baseline gap-2">
-				<h1 class="truncate text-sm font-medium">{title}</h1>
-				<p class="shrink-0 font-mono text-xs text-muted-foreground">{classId}</p>
+				<h1 class="truncate text-sm font-medium">{tab.title}</h1>
+				{#if tab.classId}
+					<p class="shrink-0 font-mono text-xs text-muted-foreground">
+						{tab.classId}
+					</p>
+				{/if}
 			</div>
-			{#if selectedView}
-				<Button
-					type="button"
-					variant={filterActive ? "secondary" : "outline"}
-					size="xs"
-					disabled={!canFilter}
-					onclick={() => (filterOpen = true)}
-				>
-					<FunnelIcon data-icon="inline-start" />
-					Фильтр
-					{#if filterCount > 0}
-						<Badge variant="default" class="h-4 px-1.5 text-[10px]">{filterCount}</Badge>
+
+			<div class="flex shrink-0 flex-wrap items-center gap-2">
+				{#if selectedView}
+					{#if tab.gridLoading}
+						<Button
+							type="button"
+							variant="outline"
+							size="xs"
+							onclick={() => cancelTabGridRequest(tab.id)}
+						>
+							<XIcon data-icon="inline-start" />
+							Отменить
+						</Button>
+					{:else}
+						<Button
+							type="button"
+							variant="outline"
+							size="icon-xs"
+							aria-label="Обновить представление"
+							title="Обновить представление"
+							onclick={() => void refreshTabView(tab.id)}
+						>
+							<RefreshCwIcon aria-hidden="true" />
+						</Button>
 					{/if}
-					<Kbd class="h-4 px-1 text-[10px]">Alt+3</Kbd>
-				</Button>
-			{/if}
+					<Button
+						type="button"
+						variant={filterActive ? "secondary" : "outline"}
+						size="xs"
+						disabled={!canFilter}
+						onclick={() => (filterOpen = true)}
+					>
+						<FunnelIcon data-icon="inline-start" />
+						Фильтр
+						{#if filterCount > 0}
+							<Badge
+								variant="default"
+								class="h-4 px-1.5 text-[10px]"
+							>
+								{filterCount}
+							</Badge>
+						{/if}
+						<Kbd class="h-4 px-1 text-[10px]">Alt+3</Kbd>
+					</Button>
+				{/if}
+			</div>
 		</div>
-		{#if $classViews.viewsLoading}
+
+		{#if tab.workerStatus === "error" && tab.workerError}
+			<Alert.Root variant="destructive">
+				<Alert.Title class="text-xs">
+					Ошибка рабочего потока #{tab.threadId}
+				</Alert.Title>
+				<Alert.Description class="text-xs">
+					{tab.workerError}
+				</Alert.Description>
+			</Alert.Root>
+		{/if}
+
+		{#if tab.viewsLoading}
 			<div class="flex gap-1.5">
 				{#each { length: 4 } as _, index (index)}
 					<Skeleton class="h-6 w-28" />
 				{/each}
 			</div>
-		{:else if $classViews.viewsError}
+		{:else if tab.viewsError}
 			<Alert.Root variant="destructive">
 				<Alert.Title>Представления недоступны</Alert.Title>
-				<Alert.Description>{$classViews.viewsError}</Alert.Description>
+				<Alert.Description>{tab.viewsError}</Alert.Description>
 			</Alert.Root>
-		{:else if $classViews.views.length === 0}
+		{:else if tab.views.length === 0}
 			<Empty.Root class="gap-1 border-0 p-0">
 				<Empty.Header>
-					<Empty.Title class="text-sm">Нет представлений</Empty.Title>
+					<Empty.Title class="text-sm">
+						Нет представлений
+					</Empty.Title>
 					<Empty.Description class="text-xs">
 						У класса нет доступных представлений.
 					</Empty.Description>
 				</Empty.Header>
 			</Empty.Root>
 		{:else}
-			{#key classId}
+			{#key `${tab.id}:${tab.classId}`}
 				<ViewSwitcher
-					views={$classViews.views}
-					selectedViewId={$classViews.selectedViewId}
+					views={tab.views}
+					selectedViewId={tab.selectedViewId}
 					onSelect={onSelectView}
 				/>
 			{/key}
 		{/if}
+
 		{#if filterActive && filterChips.length > 0}
-			<div class="flex flex-wrap items-center gap-1.5" aria-label="Активные условия отбора">
+			<div
+				class="flex flex-wrap items-center gap-1.5"
+				aria-label="Активные условия отбора"
+			>
 				<Badge variant="outline" class="text-[11px]">
-					{$classViews.filter.scope === "local" ? "Локально" : "Сервер 2MCA"}
+					{tab.filter.scope === "local" ? "Локально" : "Сервер 2MCA"}
 				</Badge>
 				{#if multiCondition}
 					<Badge variant="outline" class="text-[11px]">
-						{$classViews.filter.combinator === "or" ? "ИЛИ" : "И"}
+						{tab.filter.combinator === "or" ? "ИЛИ" : "И"}
 					</Badge>
 				{/if}
 				{#each filterChips as chip (chip.key)}
-					<Badge variant="secondary" class="max-w-xs gap-1 pr-1 text-[11px]">
+					<Badge
+						variant="secondary"
+						class="max-w-xs gap-1 pr-1 text-[11px]"
+					>
 						<span class="truncate">{chip.label}</span>
 						<button
 							type="button"
@@ -204,60 +243,99 @@
 						</button>
 					</Badge>
 				{/each}
-				<Button type="button" variant="ghost" size="xs" onclick={onResetFilter}>
+				<Button
+					type="button"
+					variant="ghost"
+					size="xs"
+					onclick={onResetFilter}
+				>
 					Сбросить
 				</Button>
 			</div>
 		{/if}
 	</header>
 
-	{#if $classViews.gridError}
+	{#if tab.gridError}
 		<div class="flex flex-col gap-3 p-4">
 			<Alert.Root variant="destructive">
 				<Alert.Title>Не удалось показать данные</Alert.Title>
-				<Alert.Description>{$classViews.gridError}</Alert.Description>
+				<Alert.Description>{tab.gridError}</Alert.Description>
 			</Alert.Root>
 			{#if filterActive}
 				<div class="flex items-center gap-2">
-					<Button type="button" variant="outline" size="xs" onclick={() => (filterOpen = true)}>
+					<Button
+						type="button"
+						variant="outline"
+						size="xs"
+						onclick={() => (filterOpen = true)}
+					>
 						Изменить фильтр (Alt+3)
 					</Button>
-					<Button type="button" variant="ghost" size="xs" onclick={onResetFilter}>
+					<Button
+						type="button"
+						variant="ghost"
+						size="xs"
+						onclick={onResetFilter}
+					>
 						Сбросить фильтр
 					</Button>
 				</div>
 			{/if}
 		</div>
-	{:else if selectedView || $classViews.gridLoading}
-		<div class="min-h-0 min-w-0 flex-1" aria-busy={$classViews.gridLoading}>
-			{#key selectedView?.id ?? classId}
+	{:else if selectedView || tab.gridLoading}
+		<div class="min-h-0 min-w-0 flex-1" aria-busy={tab.gridLoading}>
+			{#key `${tab.id}:${selectedView?.id ?? tab.classId}`}
 				<ViewGrid
-					{columns}
-					{rows}
-					loading={$classViews.gridLoading}
+					columns={tab.columns}
+					rows={tab.rows}
+					loading={tab.gridLoading}
 					filtered={filterActive}
-					filterScope={$classViews.filter.scope}
-					baseRowCount={$classViews.baseRows.length}
+					filterScope={tab.filter.scope}
+					baseRowCount={tab.baseRowCount}
+					selectedObjectId={tab.selectedRowObjectId}
+					initialWidths={savedLayout.columnWidths}
+					initialScroll={savedLayout.scroll}
+					onSelectRow={(objectId) => selectTabRow(tab.id, objectId)}
+					onWidthsChange={(columnWidths) =>
+						saveTabViewLayout(tab.id, selectedView?.id ?? null, {
+							columnWidths,
+						})}
+					onScrollChange={(scroll) =>
+						saveTabViewLayout(tab.id, selectedView?.id ?? null, {
+							scroll,
+						})}
 					onOpenFilter={() => (filterOpen = true)}
-					onResetFilter={onResetFilter}
-					onSwitchToLocalFilter={onSwitchToLocalFilter}
+					{onResetFilter}
+					{onSwitchToLocalFilter}
 				/>
 			{/key}
 		</div>
-		{#if !$classViews.gridLoading && columns.length > 0}
-			<footer
-				class="flex items-center justify-between gap-3 border-t px-4 py-2 text-xs text-muted-foreground"
-			>
-				<p class="truncate">
-					{selectedView ? viewLabel(selectedView) : "Представление"}
-					{#if selectedView}
-						<span>({selectedView.shortName})</span>
-					{/if}
-				</p>
-				<p class="shrink-0 tabular-nums">{rowCountLabel}</p>
-			</footer>
-		{/if}
 	{/if}
+
+	<footer
+		class="flex items-center justify-between gap-3 border-t px-4 py-2 text-xs text-muted-foreground"
+	>
+		<div class="flex min-w-0 items-center gap-2">
+			<p class="truncate">
+				{#if selectedView}
+					{viewLabel(selectedView)} ({selectedView.shortName})
+				{:else}
+					Представление
+				{/if}
+			</p>
+			{#if tab.selectedRowObjectId}
+				<Badge variant="outline" class="shrink-0 font-mono text-[11px]">
+					ID {tab.selectedRowObjectId}
+				</Badge>
+			{/if}
+		</div>
+		<div class="flex shrink-0 items-center gap-3 tabular-nums">
+			<span class="font-mono text-[11px]">{threadLabel}</span>
+			{#if !tab.gridLoading && tab.columns.length > 0}
+				<span>{rowCountLabel}</span>
+			{/if}
+		</div>
+	</footer>
 </section>
 
 {#if selectedView}
@@ -265,10 +343,10 @@
 		bind:open={filterOpen}
 		viewLabelText={viewLabel(selectedView)}
 		viewShortName={selectedView.shortName}
-		{columns}
-		filter={$classViews.filter}
-		baseRowCount={$classViews.baseRows.length}
-		applying={$classViews.gridLoading}
+		columns={tab.columns}
+		filter={tab.filter}
+		baseRowCount={tab.baseRowCount}
+		applying={tab.gridLoading}
 		onApply={onApplyFilter}
 		onReset={onResetFilter}
 	/>

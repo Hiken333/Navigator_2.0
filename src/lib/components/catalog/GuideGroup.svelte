@@ -11,6 +11,7 @@
 		favoriteIds,
 		forceOpen = false,
 		onSelect,
+		onOpenInNewTab,
 		onToggleFavorite,
 	}: {
 		title: string;
@@ -19,6 +20,7 @@
 		favoriteIds: ReadonlySet<string>;
 		forceOpen?: boolean;
 		onSelect: (id: string) => void;
+		onOpenInNewTab?: (id: string) => void;
 		onToggleFavorite: (id: string, directory: string) => void;
 	} = $props();
 
@@ -37,6 +39,7 @@
 						selected={item.id === selectedId}
 						favorite={favoriteIds.has(item.id)}
 						{onSelect}
+						{onOpenInNewTab}
 						onToggleFavorite={(id) => onToggleFavorite(id, title)}
 					/>
 				</li>

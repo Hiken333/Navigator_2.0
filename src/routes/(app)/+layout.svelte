@@ -3,6 +3,7 @@
 	import { Progress } from "$lib/components/ui/progress";
 	import { validateSession } from "$lib/api/auth";
 	import { session } from "$lib/stores/session";
+	import { terminateAllTabs } from "$lib/stores/workspaceTabs";
 
 	let { children } = $props();
 
@@ -18,6 +19,7 @@
 
 			const s = $session;
 			if (!s) {
+				terminateAllTabs();
 				await goto("/login");
 				checking = false;
 				return;
@@ -27,6 +29,7 @@
 			if (cancelled) return;
 
 			if (!ok) {
+				terminateAllTabs();
 				session.set(null);
 				await goto("/login");
 				checking = false;
