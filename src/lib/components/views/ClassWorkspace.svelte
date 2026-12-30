@@ -330,7 +330,6 @@
 			{/if}
 		</div>
 		<div class="flex shrink-0 items-center gap-3 tabular-nums">
-			<span class="font-mono text-[11px]">{threadLabel}</span>
 			{#if !tab.gridLoading && tab.columns.length > 0}
 				<span>{rowCountLabel}</span>
 			{/if}
